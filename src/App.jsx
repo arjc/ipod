@@ -22,6 +22,22 @@ function cleanSongName(name) {
   return name.replace(/\.[^.]+$/, "") || name;
 }
 
+function filterAndSortSongs(songs, query, sortOrder) {
+  const searchTerm = query.trim().toLocaleLowerCase();
+  const filteredSongs = songs.filter((song) =>
+    `${song.name} ${song.artistName || "Unknown Artist"}`.toLocaleLowerCase().includes(searchTerm),
+  );
+  if (sortOrder === "library") return filteredSongs;
+
+  const [sortBy, direction] = sortOrder.split("-");
+  const multiplier = direction === "desc" ? -1 : 1;
+  return filteredSongs.sort((first, second) => {
+    const firstValue = sortBy === "artist" ? first.artistName || "Unknown Artist" : first.name;
+    const secondValue = sortBy === "artist" ? second.artistName || "Unknown Artist" : second.name;
+    return multiplier * firstValue.localeCompare(secondValue, undefined, { sensitivity: "base" });
+  });
+}
+
 export default function App() {
   const [songs, setSongs] = useState([]);
   const [playlists, setPlaylists] = useState([]);
@@ -34,6 +50,9 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [playlistName, setPlaylistName] = useState("");
   const [playlistNameDraft, setPlaylistNameDraft] = useState("");
+  const [allSongsSearch, setAllSongsSearch] = useState("");
+  const [playlistSongsSearch, setPlaylistSongsSearch] = useState("");
+  const [songSortOrder, setSongSortOrder] = useState("library");
   const [currentSongId, setCurrentSongId] = useState(null);
   const [addSongDialogOpen, setAddSongDialogOpen] = useState(false);
   const [dialogSongId, setDialogSongId] = useState(null);
@@ -48,6 +67,7 @@ export default function App() {
   const folderScanPromiseRef = useRef(null);
   const playlistsRef = useRef([]);
   const playlistWriteQueueRef = useRef(Promise.resolve());
+  const backgroundPlaybackQueueRef = useRef(Promise.resolve());
   const swipeStartRef = useRef(null);
 
   const handlePlayerReady = useCallback((player) => {
@@ -65,37 +85,58 @@ export default function App() {
 
     if (Capacitor.getPlatform() !== "android") return;
 
-    let lastPlaybackState = "";
+    let lastPlaybackState = "paused";
+    let lastTrackMetadata = "";
 
-    const updateBackgroundPlayback = () => {
-      const isPlaying = Boolean(shadowRoot.querySelector('[data-testid="now-playing-indicator"].pause'));
-      const state = isPlaying ? "playing" : "paused";
-      if (state === lastPlaybackState) return;
-      lastPlaybackState = state;
-
-      const request = state === "paused"
-        ? BackgroundPlayback.stop()
-        : BackgroundPlayback.start();
+    const queueBackgroundPlaybackRequest = (method, metadata) => {
+      const request = backgroundPlaybackQueueRef.current
+        .catch(() => {})
+        .then(() => BackgroundPlayback[method](metadata));
+      backgroundPlaybackQueueRef.current = request;
       request.catch((playbackError) => {
-        lastPlaybackState = "";
+        lastPlaybackState = "paused";
+        lastTrackMetadata = "";
         setError(`Could not update background playback: ${playbackError.message}`);
       });
     };
+
+    const updateBackgroundPlayback = () => {
+      const isPlaying = Boolean(shadowRoot.querySelector('[data-testid="now-playing-indicator"].pause'));
+      if (!isPlaying) {
+        if (lastPlaybackState === "playing") {
+          lastPlaybackState = "paused";
+          lastTrackMetadata = "";
+          queueBackgroundPlaybackRequest("stop");
+        }
+        return;
+      }
+
+      const metadata = {
+        title: shadowRoot.querySelector('[data-testid="now-playing-song-title"]')?.textContent?.trim() || "Jiplash",
+        artist: shadowRoot.querySelector('[data-testid="now-playing-artist"]')?.textContent?.trim() || "Unknown Artist",
+      };
+      const metadataKey = JSON.stringify(metadata);
+      if (lastPlaybackState !== "playing") {
+        lastPlaybackState = "playing";
+        lastTrackMetadata = metadataKey;
+        queueBackgroundPlaybackRequest("start", metadata);
+      } else if (metadataKey !== lastTrackMetadata) {
+        lastTrackMetadata = metadataKey;
+        queueBackgroundPlaybackRequest("update", metadata);
+      }
+    };
     const refreshBackgroundPlayback = () => {
-      lastPlaybackState = "";
       updateBackgroundPlayback();
     };
 
-    const playButton = shadowRoot.querySelector('[data-testid="wheel-playpause-button"]');
     const playbackObserver = new MutationObserver(updateBackgroundPlayback);
-    if (playButton) {
-      playbackObserver.observe(playButton, {
-        attributes: true,
-        attributeFilter: ["aria-label"],
-        childList: true,
-        subtree: true,
-      });
-    }
+    playbackObserver.observe(shadowRoot, {
+      attributes: true,
+      attributeFilter: ["class", "aria-label"],
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
     document.addEventListener("visibilitychange", refreshBackgroundPlayback);
     window.addEventListener("pagehide", refreshBackgroundPlayback);
     window.addEventListener("pageshow", refreshBackgroundPlayback);
@@ -487,10 +528,10 @@ export default function App() {
       await persistPlaylistSnapshot(nextPlaylists);
       setSelectedPlaylistId(null);
       setScreen("playlists");
-      setMessage("Playlist removed");
+      setMessage("Playlist deleted");
       setError("");
     } catch (saveError) {
-      setError(`Could not remove the playlist: ${saveError.message}`);
+      setError(`Could not delete the playlist: ${saveError.message}`);
     }
   };
 
@@ -566,11 +607,13 @@ export default function App() {
   };
 
   const beginSwipe = (event) => {
-    if (!drawerOpen && event.clientX > 26) return;
+    const startedOnPlayer = event.composedPath().includes(playerRef.current);
+    if (!drawerOpen && (event.clientX > 20 || startedOnPlayer)) return;
     swipeStartRef.current = {
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
+      startedAt: performance.now(),
     };
   };
 
@@ -580,8 +623,9 @@ export default function App() {
     if (!start || start.pointerId !== event.pointerId) return;
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
-    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
-    if (dx > 0 && start.x <= 26) openDrawer();
+    const elapsed = performance.now() - start.startedAt;
+    if (elapsed > 500 || Math.abs(dx) < 72 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+    if (dx > 0 && start.x <= 20) openDrawer();
     if (dx < 0 && drawerOpen) closeDrawer();
   };
 
@@ -597,6 +641,8 @@ export default function App() {
   })), [songs]);
   const selectedPlaylist = playlists.find((playlist) => playlist.id === selectedPlaylistId);
   const currentSong = songs.find((song) => song.id === currentSongId);
+  const visibleAllSongs = filterAndSortSongs(songs, allSongsSearch, songSortOrder);
+  const visiblePlaylistSongs = filterAndSortSongs(songs, playlistSongsSearch, songSortOrder);
 
   const openAddSongDialog = () => {
     setDialogSongId(currentSong?.id ?? null);
@@ -748,11 +794,20 @@ export default function App() {
 
           {screen === "songs" && (
             <div className="manager-content">
-              <SectionHeading title={`${songs.length} ${songs.length === 1 ? "song" : "songs"}`} />
-              {songs.length ? (
+              <SectionHeading title={`${visibleAllSongs.length} ${visibleAllSongs.length === 1 ? "song" : "songs"}`} />
+              <SongListControls
+                search={allSongsSearch}
+                onSearchChange={setAllSongsSearch}
+                sortOrder={songSortOrder}
+                onSortChange={setSongSortOrder}
+                searchLabel="Search all songs"
+              />
+              {visibleAllSongs.length ? (
                 <ul className="full-list">
-                  {songs.map((song) => <SongRow key={song.id} song={song} onRemove={removeSong} />)}
+                  {visibleAllSongs.map((song) => <SongRow key={song.id} song={song} onRemove={removeSong} />)}
                 </ul>
+              ) : songs.length ? (
+                <EmptySection text="No songs match your search." />
               ) : (
                 <EmptySection text="No songs yet. Add music from your device." />
               )}
@@ -766,7 +821,7 @@ export default function App() {
               {playlists.length ? (
                 <ul className="full-list playlist-cards">
                   {playlists.map((playlist) => (
-                    <li key={playlist.id}>
+                    <li className="playlist-card-row" key={playlist.id}>
                       <button className="playlist-card" onClick={() => openPlaylist(playlist)}>
                         <span className="playlist-cover" aria-hidden="true">♫</span>
                         <span className="playlist-card-copy">
@@ -774,6 +829,13 @@ export default function App() {
                           <small>{playlist.songIds.length} {playlist.songIds.length === 1 ? "song" : "songs"}</small>
                         </span>
                         <span className="row-chevron" aria-hidden="true">›</span>
+                      </button>
+                      <button
+                        className="playlist-delete-button"
+                        aria-label={`Delete ${playlist.name}`}
+                        onClick={() => deletePlaylist(playlist.id)}
+                      >
+                        Delete
                       </button>
                     </li>
                   ))}
@@ -809,9 +871,16 @@ export default function App() {
                 </div>
               </form>
               <SectionHeading title="Songs in this playlist" />
-              {songs.length ? (
+              <SongListControls
+                search={playlistSongsSearch}
+                onSearchChange={setPlaylistSongsSearch}
+                sortOrder={songSortOrder}
+                onSortChange={setSongSortOrder}
+                searchLabel="Search playlist songs"
+              />
+              {visiblePlaylistSongs.length ? (
                 <ul className="playlist-members">
-                  {songs.map((song) => (
+                  {visiblePlaylistSongs.map((song) => (
                     <li key={song.id}>
                       <label className="playlist-member">
                         <input
@@ -828,6 +897,8 @@ export default function App() {
                     </li>
                   ))}
                 </ul>
+              ) : songs.length ? (
+                <EmptySection text="No songs match your search." />
               ) : (
                 <EmptySection text="Add songs to your library first." />
               )}
@@ -942,6 +1013,34 @@ function SectionHeading({ title, action, onAction }) {
     <div className="section-heading">
       <h2>{title}</h2>
       {action && <button className="see-all-button" onClick={onAction}>{action} <span aria-hidden="true">›</span></button>}
+    </div>
+  );
+}
+
+function SongListControls({ search, onSearchChange, sortOrder, onSortChange, searchLabel }) {
+  return (
+    <div className="song-list-controls">
+      <input
+        type="search"
+        value={search}
+        onChange={(event) => onSearchChange(event.target.value)}
+        aria-label={searchLabel}
+        placeholder="Search songs"
+      />
+      <label>
+        <span>Sort by</span>
+        <select
+          value={sortOrder}
+          onChange={(event) => onSortChange(event.target.value)}
+          aria-label="Sort songs by"
+        >
+          <option value="library">Library order</option>
+          <option value="title-asc">Title (A–Z)</option>
+          <option value="title-desc">Title (Z–A)</option>
+          <option value="artist-asc">Artist (A–Z)</option>
+          <option value="artist-desc">Artist (Z–A)</option>
+        </select>
+      </label>
     </div>
   );
 }

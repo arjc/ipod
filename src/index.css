@@ -231,6 +231,34 @@ button:disabled { cursor: not-allowed; opacity: .42; }
 .song-row-copy strong, .playlist-card-copy strong, .member-copy strong { overflow: hidden; font-size: 14px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
 .song-row-copy small, .playlist-card-copy small, .member-copy small { overflow: hidden; color: var(--muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 
+.song-list-controls {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  margin: 14px 0 0;
+}
+
+.song-list-controls input, .song-list-controls select {
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  outline-color: #9baa9c;
+  background: #fff;
+  font-size: 12px;
+}
+
+.song-list-controls label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.song-list-controls select { color: var(--ink); }
+
 .remove-song-button {
   display: grid;
   width: 38px;
@@ -250,6 +278,8 @@ button:disabled { cursor: not-allowed; opacity: .42; }
 
 .playlist-cards { border: 0; }
 .playlist-cards > li { border-bottom: 1px solid var(--line); }
+.playlist-card-row { display: flex; align-items: center; gap: 8px; }
+.playlist-card-row > .playlist-card { min-width: 0; flex: 1; }
 .playlist-card {
   display: flex;
   width: 100%;
@@ -260,6 +290,17 @@ button:disabled { cursor: not-allowed; opacity: .42; }
   border: 0;
   background: transparent;
   text-align: left;
+}
+
+.playlist-delete-button {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid #f1d7d1;
+  border-radius: 8px;
+  color: #b94a36;
+  background: #fff;
+  font-size: 11px;
+  font-weight: 550;
 }
 
 .playlist-cover { color: #805c75; background: #f3edf1; }

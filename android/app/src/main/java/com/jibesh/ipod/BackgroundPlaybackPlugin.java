@@ -1,6 +1,5 @@
 package com.jibesh.ipod;
 
-import android.content.Intent;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
@@ -12,7 +11,11 @@ public class BackgroundPlaybackPlugin extends Plugin {
     @PluginMethod
     public void start(PluginCall call) {
         try {
-            BackgroundPlaybackService.start(getContext());
+            BackgroundPlaybackService.start(
+                getContext(),
+                call.getString("title"),
+                call.getString("artist")
+            );
             call.resolve();
         } catch (RuntimeException serviceError) {
             call.reject("Could not start background playback.", serviceError);
@@ -20,8 +23,22 @@ public class BackgroundPlaybackPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void update(PluginCall call) {
+        try {
+            BackgroundPlaybackService.update(
+                getContext(),
+                call.getString("title"),
+                call.getString("artist")
+            );
+            call.resolve();
+        } catch (RuntimeException serviceError) {
+            call.reject("Could not update background playback.", serviceError);
+        }
+    }
+
+    @PluginMethod
     public void stop(PluginCall call) {
-        getContext().stopService(new Intent(getContext(), BackgroundPlaybackService.class));
+        BackgroundPlaybackService.stop(getContext());
         call.resolve();
     }
 }

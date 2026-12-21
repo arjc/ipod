@@ -70,7 +70,6 @@ public class BackgroundPlaybackService extends Service {
     private boolean isPlaying;
     private boolean playWhenReady;
     private boolean resumeAfterFocusGain;
-    private boolean isDucked;
     private boolean shuffleMode;
     private String repeatMode = "none";
     private String state = "stopped";
@@ -303,17 +302,12 @@ public class BackgroundPlaybackService extends Service {
 
     private void onAudioFocusChanged(int focusChange) {
         if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-            if (isDucked) {
-                isDucked = false;
-                applyVolume();
-            }
             if (resumeAfterFocusGain) {
                 resumeAfterFocusGain = false;
                 startPlayback();
             }
         } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-            isDucked = true;
-            applyVolume();
+            return;
         } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
             resumeAfterFocusGain = isPlaying;
             pausePlayback(false);
@@ -574,8 +568,7 @@ public class BackgroundPlaybackService extends Service {
 
     private void applyVolume() {
         if (player == null) return;
-        float outputVolume = isDucked ? volume * 0.2f : volume;
-        player.setVolume(outputVolume, outputVolume);
+        player.setVolume(volume, volume);
     }
 
     private void clearPlaybackQueue() {

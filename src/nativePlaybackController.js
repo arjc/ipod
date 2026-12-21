@@ -34,6 +34,7 @@ export function createNativePlaybackController(getSongs, onError) {
   };
   let queue = [];
   let listenerHandle;
+  let lastNativeError = "";
 
   const applyNativeState = (nativeState) => {
     state.currentItemIndex.set(nativeState.currentTrackIndex ?? 0);
@@ -45,6 +46,12 @@ export function createNativePlaybackController(getSongs, onError) {
     state.repeatMode.set(nativeState.repeatMode ?? "none");
     state.volume.set(nativeState.volume ?? 1);
     state.queuePosition.set(nativeState.queuePosition ?? 0);
+    if (nativeState.errorMessage && nativeState.errorMessage !== lastNativeError) {
+      lastNativeError = nativeState.errorMessage;
+      onError(new Error(nativeState.errorMessage));
+    } else if (!nativeState.errorMessage) {
+      lastNativeError = "";
+    }
   };
 
   const callNative = async (method, options) => {

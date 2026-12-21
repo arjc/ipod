@@ -58,6 +58,13 @@ export default function App() {
   const [dialogSongId, setDialogSongId] = useState(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const songsByName = useMemo(() => {
+    const indexedSongs = new Map();
+    songs.forEach((song) => {
+      if (!indexedSongs.has(song.name)) indexedSongs.set(song.name, song);
+    });
+    return indexedSongs;
+  }, [songs]);
   const audioFileInputRef = useRef(null);
   const playerRef = useRef(null);
   const songsRef = useRef([]);
@@ -181,14 +188,14 @@ export default function App() {
         ?.querySelector('[data-testid="now-playing-song-title"]')
         ?.textContent?.trim();
       if (!title) return;
-      const currentSong = songs.find((song) => song.name === title);
+      const currentSong = songsByName.get(title);
       if (currentSong) {
         setCurrentSongId((currentId) => currentId === currentSong.id ? currentId : currentSong.id);
       }
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [screen, songs]);
+  }, [screen, songsByName]);
 
   const persistPlaylistSnapshot = (nextPlaylists, writeOperation) => {
     playlistsRef.current = nextPlaylists;
@@ -635,8 +642,40 @@ export default function App() {
   })), [songs]);
   const selectedPlaylist = playlists.find((playlist) => playlist.id === selectedPlaylistId);
   const currentSong = songs.find((song) => song.id === currentSongId);
-  const visibleAllSongs = filterAndSortSongs(songs, allSongsSearch, songSortOrder);
-  const visiblePlaylistSongs = filterAndSortSongs(songs, playlistSongsSearch, songSortOrder);
+  const visibleAllSongs = useMemo(
+    () => filterAndSortSongs(songs, allSongsSearch, songSortOrder),
+    [songs, allSongsSearch, songSortOrder],
+  );
+  const visiblePlaylistSongs = useMemo(
+    () => filterAndSortSongs(songs, playlistSongsSearch, songSortOrder),
+    [songs, playlistSongsSearch, songSortOrder],
+  );
+  const visiblePlaylistSongIds = useMemo(
+    () => visiblePlaylistSongs.map((song) => song.id),
+    [visiblePlaylistSongs],
+  );
+  const allVisibleSongsSelected = useMemo(
+    () => visiblePlaylistSongIds.length > 0
+      && visiblePlaylistSongIds.every((songId) => selectedPlaylist?.songIds.includes(songId)),
+    [selectedPlaylist, visiblePlaylistSongIds],
+  );
+
+  const toggleVisiblePlaylistSongs = async () => {
+    if (!selectedPlaylist || !visiblePlaylistSongIds.length) return;
+    const visibleSongIds = new Set(visiblePlaylistSongIds);
+    const nextSongIds = allVisibleSongsSelected
+      ? selectedPlaylist.songIds.filter((songId) => !visibleSongIds.has(songId))
+      : [...new Set([...selectedPlaylist.songIds, ...visiblePlaylistSongIds])];
+    const nextPlaylists = playlistsRef.current.map((playlist) =>
+      playlist.id === selectedPlaylist.id ? { ...playlist, songIds: nextSongIds } : playlist,
+    );
+    try {
+      await persistPlaylistSnapshot(nextPlaylists);
+      setError("");
+    } catch (saveError) {
+      setError(`Could not update the playlist: ${saveError.message}`);
+    }
+  };
 
   const openAddSongDialog = () => {
     setDialogSongId(currentSong?.id ?? null);
@@ -875,6 +914,13 @@ export default function App() {
                 onSortChange={setSongSortOrder}
                 searchLabel="Search playlist songs"
               />
+              {visiblePlaylistSongs.length > 0 && (
+                <div className="playlist-bulk-actions">
+                  <button type="button" onClick={toggleVisiblePlaylistSongs}>
+                    {allVisibleSongsSelected ? "Deselect all" : "Select all"}
+                  </button>
+                </div>
+              )}
               {visiblePlaylistSongs.length ? (
                 <ul className="playlist-members">
                   {visiblePlaylistSongs.map((song) => (

@@ -353,6 +353,17 @@ button:disabled { cursor: not-allowed; opacity: .42; }
 
 .rename-playlist-form > div { margin-top: 0; }
 .rename-playlist-form button { min-width: 64px; }
+.playlist-bulk-actions { display: flex; justify-content: flex-end; margin-top: 10px; }
+.playlist-bulk-actions button {
+  min-height: 34px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--ink);
+  background: #fff;
+  font-size: 11px;
+  font-weight: 600;
+}
 .playlist-members { margin-top: 12px; border-top: 1px solid var(--line); }
 .playlist-members li { border-bottom: 1px solid var(--line); }
 .playlist-member { display: flex; min-height: 70px; align-items: center; gap: 12px; cursor: pointer; }

@@ -2,8 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor, SystemBarType, SystemBars } from "@capacitor/core";
 import { IPod } from "ipod-simulator/react";
 import { AudioDocumentPicker } from "./audioDocumentPicker.js";
-import { setBackgroundAudioActive } from "./backgroundAudioContext.js";
-import { BackgroundPlayback } from "./backgroundPlayback.js";
+import { createNativePlaybackController } from "./nativePlaybackController.js";
 import {
   loadLibrary,
   removeSongAndSavePlaylists,
@@ -68,10 +67,26 @@ export default function App() {
   const folderScanPromiseRef = useRef(null);
   const playlistsRef = useRef([]);
   const playlistWriteQueueRef = useRef(Promise.resolve());
-  const backgroundPlaybackQueueRef = useRef(Promise.resolve());
   const swipeStartRef = useRef(null);
+  const nativePlaybackRef = useRef(null);
+
+  if (!nativePlaybackRef.current) {
+    nativePlaybackRef.current = createNativePlaybackController(
+      () => songsRef.current,
+      (playbackError) => setError(`Could not play audio: ${playbackError.message}`),
+    );
+  }
+
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== "android") return undefined;
+    nativePlaybackRef.current.connect();
+    return () => nativePlaybackRef.current.disconnect();
+  }, []);
 
   const handlePlayerReady = useCallback((player) => {
+    if (Capacitor.getPlatform() === "android") {
+      player.playback = nativePlaybackRef.current;
+    }
     const shadowRoot = player.shadowRoot;
     if (!shadowRoot || initializedPlayerRoots.has(shadowRoot)) return;
     initializedPlayerRoots.add(shadowRoot);
@@ -83,67 +98,6 @@ export default function App() {
       }
     `;
     shadowRoot.prepend(style);
-
-    if (Capacitor.getPlatform() !== "android") return;
-
-    let lastPlaybackState = "paused";
-    let lastTrackMetadata = "";
-
-    const queueBackgroundPlaybackRequest = (method, metadata) => {
-      const request = backgroundPlaybackQueueRef.current
-        .catch(() => {})
-        .then(() => BackgroundPlayback[method](metadata));
-      backgroundPlaybackQueueRef.current = request;
-      request.catch((playbackError) => {
-        lastPlaybackState = "paused";
-        lastTrackMetadata = "";
-        setError(`Could not update background playback: ${playbackError.message}`);
-      });
-    };
-
-    const updateBackgroundPlayback = () => {
-      const isPlaying = Boolean(shadowRoot.querySelector('[data-testid="now-playing-indicator"].pause'));
-      if (!isPlaying) {
-        setBackgroundAudioActive(false);
-        if (lastPlaybackState === "playing") {
-          lastPlaybackState = "paused";
-          lastTrackMetadata = "";
-          queueBackgroundPlaybackRequest("stop");
-        }
-        return;
-      }
-
-      setBackgroundAudioActive(true);
-      const metadata = {
-        title: shadowRoot.querySelector('[data-testid="now-playing-song-title"]')?.textContent?.trim() || "Jiplash",
-        artist: shadowRoot.querySelector('[data-testid="now-playing-artist"]')?.textContent?.trim() || "Unknown Artist",
-      };
-      const metadataKey = JSON.stringify(metadata);
-      if (lastPlaybackState !== "playing") {
-        lastPlaybackState = "playing";
-        lastTrackMetadata = metadataKey;
-        queueBackgroundPlaybackRequest("start", metadata);
-      } else if (metadataKey !== lastTrackMetadata) {
-        lastTrackMetadata = metadataKey;
-        queueBackgroundPlaybackRequest("update", metadata);
-      }
-    };
-    const refreshBackgroundPlayback = () => {
-      updateBackgroundPlayback();
-    };
-
-    const playbackObserver = new MutationObserver(updateBackgroundPlayback);
-    playbackObserver.observe(shadowRoot, {
-      attributes: true,
-      attributeFilter: ["class", "aria-label"],
-      childList: true,
-      characterData: true,
-      subtree: true,
-    });
-    document.addEventListener("visibilitychange", refreshBackgroundPlayback);
-    window.addEventListener("pagehide", refreshBackgroundPlayback);
-    window.addEventListener("pageshow", refreshBackgroundPlayback);
-    updateBackgroundPlayback();
   }, []);
 
   useEffect(() => {
@@ -217,14 +171,6 @@ export default function App() {
     hideStatusBar();
     document.addEventListener("visibilitychange", hideStatusBar);
     return () => document.removeEventListener("visibilitychange", hideStatusBar);
-  }, []);
-
-  useEffect(() => {
-    const handleAudioResumeError = (event) => {
-      setError(`Could not resume background audio: ${event.detail.message}`);
-    };
-    window.addEventListener("jiplash-audio-resume-error", handleAudioResumeError);
-    return () => window.removeEventListener("jiplash-audio-resume-error", handleAudioResumeError);
   }, []);
 
   useEffect(() => {
@@ -741,6 +687,7 @@ export default function App() {
           onReady={handlePlayerReady}
           songs={songsForIPod}
           playlists={playlists}
+          playback={Capacitor.getPlatform() === "android" ? nativePlaybackRef.current : undefined}
           backlit
           onError={(playerError) => setError(`The iPod could not load: ${playerError.message}`)}
         />

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Capacitor, SystemBarType, SystemBars } from "@capacitor/core";
 import { IPod } from "ipod-simulator/react";
 import { AudioDocumentPicker } from "./audioDocumentPicker.js";
+import { setBackgroundAudioActive } from "./backgroundAudioContext.js";
 import { BackgroundPlayback } from "./backgroundPlayback.js";
 import {
   loadLibrary,
@@ -103,6 +104,7 @@ export default function App() {
     const updateBackgroundPlayback = () => {
       const isPlaying = Boolean(shadowRoot.querySelector('[data-testid="now-playing-indicator"].pause'));
       if (!isPlaying) {
+        setBackgroundAudioActive(false);
         if (lastPlaybackState === "playing") {
           lastPlaybackState = "paused";
           lastTrackMetadata = "";
@@ -111,6 +113,7 @@ export default function App() {
         return;
       }
 
+      setBackgroundAudioActive(true);
       const metadata = {
         title: shadowRoot.querySelector('[data-testid="now-playing-song-title"]')?.textContent?.trim() || "Jiplash",
         artist: shadowRoot.querySelector('[data-testid="now-playing-artist"]')?.textContent?.trim() || "Unknown Artist",
@@ -214,6 +217,14 @@ export default function App() {
     hideStatusBar();
     document.addEventListener("visibilitychange", hideStatusBar);
     return () => document.removeEventListener("visibilitychange", hideStatusBar);
+  }, []);
+
+  useEffect(() => {
+    const handleAudioResumeError = (event) => {
+      setError(`Could not resume background audio: ${event.detail.message}`);
+    };
+    window.addEventListener("jiplash-audio-resume-error", handleAudioResumeError);
+    return () => window.removeEventListener("jiplash-audio-resume-error", handleAudioResumeError);
   }, []);
 
   useEffect(() => {
@@ -605,32 +616,69 @@ export default function App() {
     setDrawerOpen(false);
     setMessage("");
   };
+  const eventStartedOnPlayer = (event) => {
+    const path = event.nativeEvent.composedPath?.() ?? [];
+    return path.includes(playerRef.current) || Boolean(playerRef.current?.contains(event.target));
+  };
 
   const beginSwipe = (event) => {
-    const startedOnPlayer = event.composedPath().includes(playerRef.current);
-    if (!drawerOpen && (event.clientX > 20 || startedOnPlayer)) return;
-    swipeStartRef.current = {
+    const canStartSwipe = drawerOpen || event.clientX <= 26;
+    const canLongPress = screen === "player" && !drawerOpen;
+    if (!canStartSwipe && !canLongPress) return;
+    if (eventStartedOnPlayer(event)) return;
+    const start = {
       pointerId: event.pointerId,
       x: event.clientX,
       y: event.clientY,
-      startedAt: performance.now(),
+      longPressTriggered: false,
+      longPressTimer: null,
     };
+    swipeStartRef.current = start;
+    if (screen === "player" && !drawerOpen) {
+      start.longPressTimer = window.setTimeout(() => {
+        if (swipeStartRef.current !== start) return;
+        start.longPressTimer = null;
+        start.longPressTriggered = true;
+        openDrawer();
+      }, 600);
+    }
+  };
+
+  const moveSwipe = (event) => {
+    const start = swipeStartRef.current;
+    if (!start || start.pointerId !== event.pointerId || start.longPressTimer === null) return;
+    if (Math.hypot(event.clientX - start.x, event.clientY - start.y) > 12) {
+      window.clearTimeout(start.longPressTimer);
+      start.longPressTimer = null;
+    }
   };
 
   const endSwipe = (event) => {
     const start = swipeStartRef.current;
     swipeStartRef.current = null;
     if (!start || start.pointerId !== event.pointerId) return;
+    if (start.longPressTimer !== null) window.clearTimeout(start.longPressTimer);
+    if (start.longPressTriggered) return;
     const dx = event.clientX - start.x;
     const dy = event.clientY - start.y;
-    const elapsed = performance.now() - start.startedAt;
-    if (elapsed > 500 || Math.abs(dx) < 72 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-    if (dx > 0 && start.x <= 20) openDrawer();
+    if (Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.25) return;
+    if (dx > 0 && start.x <= 26) openDrawer();
     if (dx < 0 && drawerOpen) closeDrawer();
   };
 
   const cancelSwipe = () => {
+    const start = swipeStartRef.current;
+    if (start && start.longPressTimer !== null) window.clearTimeout(start.longPressTimer);
     swipeStartRef.current = null;
+  };
+
+  const preventBackgroundContextMenu = (event) => {
+    if (
+      screen === "player" &&
+      !eventStartedOnPlayer(event)
+    ) {
+      event.preventDefault();
+    }
   };
 
   const songsForIPod = useMemo(() => songs.map(({ id, name, artistName, previewUrl }) => ({
@@ -669,8 +717,10 @@ export default function App() {
     <main
       className="app-shell"
       onPointerDownCapture={beginSwipe}
+      onPointerMoveCapture={moveSwipe}
       onPointerUpCapture={endSwipe}
       onPointerCancelCapture={cancelSwipe}
+      onContextMenuCapture={preventBackgroundContextMenu}
     >
       <input
         ref={audioFileInputRef}

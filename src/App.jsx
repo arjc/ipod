@@ -58,6 +58,9 @@ export default function App() {
   const [dialogSongId, setDialogSongId] = useState(null);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  const [nativePlayback] = useState(() => createNativePlaybackController(
+    (playbackError) => setError(`Could not play audio: ${playbackError.message}`),
+  ));
   const songsByName = useMemo(() => {
     const indexedSongs = new Map();
     songs.forEach((song) => {
@@ -75,24 +78,18 @@ export default function App() {
   const playlistsRef = useRef([]);
   const playlistWriteQueueRef = useRef(Promise.resolve());
   const swipeStartRef = useRef(null);
-  const nativePlaybackRef = useRef(null);
 
-  if (!nativePlaybackRef.current) {
-    nativePlaybackRef.current = createNativePlaybackController(
-      () => songsRef.current,
-      (playbackError) => setError(`Could not play audio: ${playbackError.message}`),
-    );
-  }
+  useEffect(() => nativePlayback.setSongs(songs), [nativePlayback, songs]);
 
   useEffect(() => {
     if (Capacitor.getPlatform() !== "android") return undefined;
-    nativePlaybackRef.current.connect();
-    return () => nativePlaybackRef.current.disconnect();
-  }, []);
+    nativePlayback.connect();
+    return () => nativePlayback.disconnect();
+  }, [nativePlayback]);
 
   const handlePlayerReady = useCallback((player) => {
     if (Capacitor.getPlatform() === "android") {
-      player.playback = nativePlaybackRef.current;
+      player.playback = nativePlayback;
     }
     const shadowRoot = player.shadowRoot;
     if (!shadowRoot || initializedPlayerRoots.has(shadowRoot)) return;
@@ -105,7 +102,7 @@ export default function App() {
       }
     `;
     shadowRoot.prepend(style);
-  }, []);
+  }, [nativePlayback]);
 
   useEffect(() => {
     let active = true;
@@ -726,7 +723,7 @@ export default function App() {
           onReady={handlePlayerReady}
           songs={songsForIPod}
           playlists={playlists}
-          playback={Capacitor.getPlatform() === "android" ? nativePlaybackRef.current : undefined}
+          playback={Capacitor.getPlatform() === "android" ? nativePlayback : undefined}
           backlit
           onError={(playerError) => setError(`The iPod could not load: ${playerError.message}`)}
         />

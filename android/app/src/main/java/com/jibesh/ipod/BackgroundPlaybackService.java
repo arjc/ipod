@@ -405,7 +405,6 @@ public class BackgroundPlaybackService extends Service {
         positionMs = 0;
         durationMs = 0;
         prepared = false;
-        hasLoadedItem = false;
         isPlaying = false;
         playWhenReady = shouldPlay;
         state = "buffering";

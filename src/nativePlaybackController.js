@@ -20,7 +20,7 @@ function createStore(initialValue) {
   };
 }
 
-export function createNativePlaybackController(getSongs, onError) {
+export function createNativePlaybackController(onError) {
   const state = {
     currentItemIndex: createStore(0),
     currentPlaybackTime: createStore(0),
@@ -32,6 +32,7 @@ export function createNativePlaybackController(getSongs, onError) {
     volume: createStore(1),
     queuePosition: createStore(0),
   };
+  let songs = [];
   let queue = [];
   let listenerHandle;
   let lastNativeError = "";
@@ -89,8 +90,11 @@ export function createNativePlaybackController(getSongs, onError) {
       listenerHandle?.remove();
       listenerHandle = null;
     },
+    setSongs(nextSongs) {
+      songs = nextSongs;
+    },
     setQueue(trackIds) {
-      const songsById = new Map(getSongs().map((song) => [song.id, song]));
+      const songsById = new Map(songs.map((song) => [song.id, song]));
       queue = trackIds.map((id) => songsById.get(id)).filter(Boolean);
       state.currentItemIndex.set(0);
       state.queuePosition.set(0);

@@ -176,6 +176,51 @@ button:disabled { cursor: not-allowed; opacity: .42; }
 }
 .folder-scan-action:disabled { opacity: .55; }
 
+.audio-discovery { margin-top: 12px; }
+.audio-source-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+.audio-source-tabs button {
+  min-height: 36px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  background: #fff;
+  font-size: 10px;
+  font-weight: 600;
+}
+.audio-source-tabs button[aria-pressed="true"] { border-color: #b9c6ba; color: var(--ink); background: #f3f6f2; }
+.audio-result-count { margin: 13px 0 0; color: var(--muted); font-size: 11px; }
+.audio-search-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.audio-search-form input {
+  min-width: 0;
+  min-height: 42px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  outline-color: #9baa9c;
+  background: #fff;
+  font-size: 12px;
+}
+.audio-search-form button, .audio-download-button {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 9px;
+  color: #fff;
+  background: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+.audio-discovery-results { margin: 13px 0 0; padding: 0; border-top: 1px solid var(--line); list-style: none; }
+.audio-discovery-results li { display: flex; min-height: 78px; align-items: center; gap: 12px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.audio-discovery-copy { display: grid; min-width: 0; flex: 1; gap: 4px; }
+.audio-discovery-copy strong { overflow: hidden; font-size: 13px; font-weight: 560; text-overflow: ellipsis; white-space: nowrap; }
+.audio-discovery-copy small, .audio-discovery-copy a { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.audio-discovery-copy a { color: #56715b; text-decoration: underline; }
+.audio-download-button { width: 38px; min-height: 38px; flex: 0 0 auto; padding: 0; font-size: 18px; }
+.audio-discovery-error { color: #a63828; font-size: 12px; line-height: 1.45; }
+.audio-discovery-note { margin: 12px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
+
 .section-heading {
   display: flex;
   align-items: baseline;

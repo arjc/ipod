@@ -4,6 +4,12 @@ import { IPod } from "ipod-simulator/react";
 import { AudioDocumentPicker } from "./audioDocumentPicker.js";
 import { createNativePlaybackController } from "./nativePlaybackController.js";
 import {
+  isAuthorizedAudioLicense,
+  MAX_AUDIO_SIZE,
+  searchAuthorizedAudio,
+  searchNetEaseSongs,
+} from "./audioDiscovery.js";
+import {
   loadLibrary,
   removeSongAndSavePlaylists,
   savePlaylists,
@@ -20,6 +26,11 @@ function makeId() {
 
 function cleanSongName(name) {
   return name.replace(/\.[^.]+$/, "") || name;
+}
+
+function formatTrackDuration(durationMilliseconds) {
+  const totalSeconds = Math.floor(durationMilliseconds / 1000);
+  return `${Math.floor(totalSeconds / 60)}:${String(totalSeconds % 60).padStart(2, "0")}`;
 }
 
 function filterAndSortSongs(songs, query, sortOrder) {
@@ -53,6 +64,13 @@ export default function App() {
   const [allSongsSearch, setAllSongsSearch] = useState("");
   const [playlistSongsSearch, setPlaylistSongsSearch] = useState("");
   const [songSortOrder, setSongSortOrder] = useState("library");
+  const [downloadMoreOpen, setDownloadMoreOpen] = useState(false);
+  const [audioSearchProvider, setAudioSearchProvider] = useState("netease");
+  const [audioSearchTerm, setAudioSearchTerm] = useState("");
+  const [audioSearchResults, setAudioSearchResults] = useState([]);
+  const [isSearchingAudio, setIsSearchingAudio] = useState(false);
+  const [downloadingAudioId, setDownloadingAudioId] = useState(null);
+  const [audioSearchError, setAudioSearchError] = useState("");
   const [currentSongId, setCurrentSongId] = useState(null);
   const [addSongDialogOpen, setAddSongDialogOpen] = useState(false);
   const [dialogSongId, setDialogSongId] = useState(null);
@@ -291,6 +309,113 @@ export default function App() {
       size: file.size,
     }));
     await addSongRecords(records, acceptedFiles);
+  };
+
+  const searchForAudio = async (event) => {
+    event.preventDefault();
+    if (!audioSearchTerm.trim()) return;
+    setAudioSearchError("");
+    setAudioSearchResults([]);
+    setIsSearchingAudio(true);
+    try {
+      const results = audioSearchProvider === "netease"
+        ? await searchNetEaseSongs(audioSearchTerm)
+        : await searchAuthorizedAudio(audioSearchTerm);
+      setAudioSearchResults(results);
+    } catch (searchError) {
+      const providerName = audioSearchProvider === "netease" ? "NetEaseDL" : "Wikimedia Commons";
+      setAudioSearchError(`Could not search ${providerName}: ${searchError.message}`);
+    } finally {
+      setIsSearchingAudio(false);
+    }
+  };
+
+  const downloadAudio = async (audio) => {
+    if (songsRef.current.some((song) => song.sourceUrl === audio.sourceUrl)) {
+      setMessage("This audio is already in your library");
+      return;
+    }
+    if (!isAuthorizedAudioLicense(audio.licenseName)) {
+      setError("This audio does not have a supported reuse license.");
+      return;
+    }
+    if (Capacitor.getPlatform() === "android" && !musicFolder?.uri) {
+      setError("Choose a music folder in Manage songs before downloading audio.");
+      return;
+    }
+
+    setDownloadingAudioId(audio.id);
+    setError("");
+    setMessage("");
+    try {
+      let uri = null;
+      let file = null;
+      let size = audio.size;
+      if (Capacitor.getPlatform() === "android") {
+        const downloaded = await AudioDocumentPicker.downloadAuthorizedAudio({
+          url: audio.downloadUrl,
+          fileName: audio.fileName,
+          mimeType: audio.mimeType,
+          licenseName: audio.licenseName,
+          sourceUrl: audio.sourceUrl,
+        });
+        uri = downloaded.uri;
+        size = downloaded.size;
+      } else {
+        const response = await fetch(audio.downloadUrl);
+        if (!response.ok) throw new Error(`Audio download failed (${response.status}).`);
+        const blob = await response.blob();
+        if (blob.size > MAX_AUDIO_SIZE) throw new Error("This audio file exceeds the 250 MB download limit.");
+        if (!blob.size) throw new Error("The audio source returned an empty file.");
+        file = new File([blob], audio.fileName, { type: audio.mimeType || blob.type });
+        size = file.size;
+        const objectUrl = URL.createObjectURL(file);
+        const link = document.createElement("a");
+        link.href = objectUrl;
+        link.download = audio.fileName;
+        link.click();
+        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+      }
+
+      const record = {
+        id: makeId(),
+        name: audio.title,
+        artistName: audio.artistName,
+        uri,
+        mimeType: audio.mimeType,
+        size,
+        format: audio.format,
+        quality: audio.quality,
+        source: "Wikimedia Commons",
+        sourceUrl: audio.sourceUrl,
+        licenseName: audio.licenseName,
+        licenseUrl: audio.licenseUrl,
+      };
+      if (uri) {
+        await scanMusicFolder(musicFolder);
+        const scannedSong = songsRef.current.find((song) => song.uri === uri);
+        if (scannedSong) {
+          const integratedSong = { ...scannedSong, ...record, id: scannedSong.id };
+          await saveSongs([integratedSong]);
+          songsRef.current = songsRef.current.map((song) =>
+            song.id === integratedSong.id ? { ...integratedSong, previewUrl: song.previewUrl } : song,
+          );
+          setSongs(songsRef.current);
+          setMessage(`Added "${audio.title}" (${audio.format}) to your library`);
+          return;
+        }
+      }
+      const addedSongs = await addSongRecords([record], file ? [file] : [], false);
+      if (addedSongs?.length) {
+        setMessage(`Added "${audio.title}" (${audio.format}) to your library`);
+      } else if (addedSongs) {
+        setMessage("This audio is already in your library");
+      }
+    } catch (downloadError) {
+      setError(`Could not download "${audio.title}": ${downloadError.message}`);
+    } finally {
+      setDownloadingAudioId(null);
+    }
   };
 
   const scanMusicFolder = useCallback(async (folder, reportResults = false) => {
@@ -769,6 +894,121 @@ export default function App() {
                   )}
                 </section>
               )}
+
+              <section className="manager-section">
+                <SectionHeading title="Audio discovery" />
+                <p className="music-folder-copy">
+                  Search NetEase Cloud Music songs or find openly licensed audio for download.
+                </p>
+                <button
+                  className="folder-scan-action"
+                  aria-expanded={downloadMoreOpen}
+                  onClick={() => setDownloadMoreOpen((open) => !open)}
+                >
+                  {downloadMoreOpen ? "Close audio discovery" : "Download More Songs"}
+                </button>
+                {downloadMoreOpen && (
+                  <div className="audio-discovery">
+                    <div className="audio-source-tabs" role="group" aria-label="Audio search source">
+                      <button
+                        type="button"
+                        aria-pressed={audioSearchProvider === "netease"}
+                        disabled={isSearchingAudio}
+                        onClick={() => {
+                          setAudioSearchProvider("netease");
+                          setAudioSearchResults([]);
+                          setAudioSearchError("");
+                        }}
+                      >
+                        NetEaseDL search
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={audioSearchProvider === "commons"}
+                        disabled={isSearchingAudio}
+                        onClick={() => {
+                          setAudioSearchProvider("commons");
+                          setAudioSearchResults([]);
+                          setAudioSearchError("");
+                        }}
+                      >
+                        Open-license downloads
+                      </button>
+                    </div>
+                    <form className="audio-search-form" onSubmit={searchForAudio}>
+                      <input
+                        type="search"
+                        value={audioSearchTerm}
+                        onChange={(event) => setAudioSearchTerm(event.target.value)}
+                        aria-label="Search audio"
+                        placeholder={audioSearchProvider === "netease"
+                          ? "Search songs on NetEase Cloud Music"
+                          : "Search sounds, datasets, or field recordings"}
+                      />
+                      <button type="submit" disabled={isSearchingAudio || !audioSearchTerm.trim()}>
+                        {isSearchingAudio ? "Searching…" : "Search"}
+                      </button>
+                    </form>
+                    {audioSearchError && <p className="audio-discovery-error" role="alert">{audioSearchError}</p>}
+                    {audioSearchResults.length > 0 && (
+                      <>
+                      <p className="audio-result-count">
+                        {audioSearchResults.length} {audioSearchResults.length === 1 ? "song" : "songs"} found
+                      </p>
+                      <ul className="audio-discovery-results">
+                        {audioSearchResults.map((audio) => (
+                          <li key={audio.id}>
+                            <div className="audio-discovery-copy">
+                              <strong>{audio.title}</strong>
+                              {audioSearchProvider === "netease" ? (
+                                <>
+                                  <small>{audio.artistName} · {audio.albumName}</small>
+                                  <small>{formatTrackDuration(audio.duration)}</small>
+                                  <a href={audio.sourceUrl} target="_blank" rel="noreferrer">Open song on NetEase Cloud Music</a>
+                                </>
+                              ) : (
+                                <>
+                                  <small>{audio.artistName} · {audio.format} · {audio.quality}</small>
+                                  <small>
+                                    {audio.licenseName}
+                                    {audio.size ? ` · ${(audio.size / (1024 * 1024)).toFixed(1)} MB` : ""}
+                                  </small>
+                                  <a href={audio.sourceUrl} target="_blank" rel="noreferrer">View source and attribution</a>
+                                </>
+                              )}
+                            </div>
+                            {audioSearchProvider === "commons" && (
+                              <button
+                                className="audio-download-button"
+                                onClick={() => downloadAudio(audio)}
+                                disabled={downloadingAudioId !== null}
+                                aria-label={`Download ${audio.title}`}
+                              >
+                                {downloadingAudioId === audio.id ? "…" : "↓"}
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                      </>
+                    )}
+                    {!isSearchingAudio && audioSearchTerm.trim() && !audioSearchError && audioSearchResults.length === 0 && (
+                      <p className="empty-section">
+                        {audioSearchProvider === "netease"
+                          ? "No songs found. Try another search."
+                          : "No openly licensed audio files found. Try another search."}
+                      </p>
+                    )}
+                    <p className="audio-discovery-note">
+                      {audioSearchProvider === "netease"
+                        ? "Search results show song metadata only. A NetEaseDL listing does not confirm download or reuse rights."
+                        : "FLAC files are listed first when available. Verify each license and attribution requirements before reuse."}
+                      {audioSearchProvider === "commons" && Capacitor.getPlatform() !== "android"
+                        && " Browser downloads are saved through your browser; re-import them after restarting the app."}
+                    </p>
+                  </div>
+                )}
+              </section>
 
               <section className="manager-section">
                 <SectionHeading

@@ -22,13 +22,23 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.BufferedReader;
+import java.io.InputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AudioDocumentPicker")
 public class AudioDocumentPickerPlugin extends Plugin {
@@ -141,6 +151,32 @@ public class AudioDocumentPickerPlugin extends Plugin {
         JSObject response = new JSObject();
         if (artistName != null) response.put("artistName", artistName);
         call.resolve(response);
+    }
+
+    @PluginMethod
+    public void downloadAuthorizedAudio(PluginCall call) {
+        String source = call.getString("url");
+        String fileName = call.getString("fileName");
+        String mimeType = call.getString("mimeType");
+        String licenseName = call.getString("licenseName");
+        String sourceUrl = call.getString("sourceUrl");
+        if (!isCommonsAudioUrl(source) || !isAuthorizedAudioLicense(licenseName) || !isCommonsFilePage(sourceUrl)) {
+            call.reject("Only openly licensed audio files from Wikimedia Commons can be downloaded.");
+            return;
+        }
+        if (!isSupportedAudioMimeType(mimeType) || fileName == null || fileName.trim().isEmpty()) {
+            call.reject("A supported audio format and file name are required.");
+            return;
+        }
+
+        new Thread(() -> {
+            try {
+                verifyCommonsAudioLicense(source, sourceUrl, licenseName);
+                call.resolve(downloadAudioToMusicFolder(source, fileName, mimeType));
+            } catch (Exception downloadError) {
+                call.reject("Could not save the authorized audio to the selected music folder.", downloadError);
+            }
+        }, "authorized-audio-download").start();
     }
 
     @ActivityCallback
@@ -357,6 +393,209 @@ public class AudioDocumentPickerPlugin extends Plugin {
             || lowerName.endsWith(".opus")
             || lowerName.endsWith(".flac")
             || lowerName.endsWith(".wma");
+    }
+
+    private JSObject downloadAudioToMusicFolder(String source, String fileName, String mimeType) throws Exception {
+        SharedPreferences preferences = getContext()
+            .getSharedPreferences(PREFERENCES_NAME, Activity.MODE_PRIVATE);
+        String folderValue = preferences.getString(MUSIC_FOLDER_URI_KEY, null);
+        if (folderValue == null) throw new IOException("Choose a music folder before downloading audio.");
+
+        Uri treeUri = Uri.parse(folderValue);
+        ContentResolver resolver = getContext().getContentResolver();
+        boolean hasWriteAccess = false;
+        for (android.content.UriPermission permission : resolver.getPersistedUriPermissions()) {
+            if (permission.getUri().equals(treeUri) && permission.isReadPermission() && permission.isWritePermission()) {
+                hasWriteAccess = true;
+                break;
+            }
+        }
+        if (!hasWriteAccess) throw new SecurityException("The selected music folder does not allow writing. Choose it again.");
+
+        HttpURLConnection connection = openCommonsConnection(source);
+        Uri savedFileUri = null;
+        try {
+            int responseCode = connection.getResponseCode();
+            if (responseCode < 200 || responseCode >= 300) {
+                throw new IOException("Wikimedia Commons returned HTTP " + responseCode + ".");
+            }
+            String responseType = connection.getContentType();
+            if (responseType != null && !responseType.toLowerCase(Locale.ROOT).startsWith("audio/")
+                && !responseType.toLowerCase(Locale.ROOT).startsWith("application/octet-stream")
+                && !responseType.toLowerCase(Locale.ROOT).startsWith("application/ogg")) {
+                throw new IOException("The source did not return an audio file.");
+            }
+
+            long declaredSize = connection.getContentLengthLong();
+            long maximumSize = 250L * 1024 * 1024;
+            if (declaredSize > maximumSize) throw new IOException("The audio file exceeds the 250 MB download limit.");
+
+            String safeName = fileName.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").trim();
+            if (safeName.length() > 180) safeName = safeName.substring(0, 180);
+            String rootDocumentId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocumentId);
+            savedFileUri = DocumentsContract.createDocument(resolver, parentUri, mimeType, safeName);
+            if (savedFileUri == null) throw new IOException("The selected folder did not create a destination file.");
+
+            long bytesWritten = 0;
+            try (InputStream input = connection.getInputStream();
+                OutputStream output = resolver.openOutputStream(savedFileUri, "w")) {
+                if (output == null) throw new IOException("The selected folder could not open the destination file.");
+                byte[] buffer = new byte[32 * 1024];
+                int count;
+                while ((count = input.read(buffer)) != -1) {
+                    bytesWritten += count;
+                    if (bytesWritten > maximumSize) {
+                        throw new IOException("The audio file exceeds the 250 MB download limit.");
+                    }
+                    output.write(buffer, 0, count);
+                }
+                if (bytesWritten == 0) throw new IOException("The source returned an empty audio file.");
+            }
+
+            String savedName = safeName;
+            try (Cursor cursor = resolver.query(savedFileUri,
+                new String[] { OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+                if (cursor != null && cursor.moveToFirst()) {
+                    String providerName = cursor.getString(0);
+                    if (providerName != null && !providerName.trim().isEmpty()) savedName = providerName;
+                }
+            }
+            return new JSObject()
+                .put("uri", savedFileUri.toString())
+                .put("name", savedName)
+                .put("mimeType", mimeType)
+                .put("size", bytesWritten);
+        } catch (Exception downloadError) {
+            if (savedFileUri != null) {
+                try {
+                    DocumentsContract.deleteDocument(resolver, savedFileUri);
+                } catch (Exception cleanupError) {
+                    Log.w(TAG, "Could not remove an incomplete authorized audio download.", cleanupError);
+                }
+            }
+            throw downloadError;
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private HttpURLConnection openCommonsConnection(String source) throws IOException {
+        URL currentUrl = new URL(source);
+        for (int redirect = 0; redirect <= 5; redirect++) {
+            if (!isCommonsAudioUrl(currentUrl.toString())) {
+                throw new IOException("Audio redirects must remain on Wikimedia Commons.");
+            }
+            HttpURLConnection connection = (HttpURLConnection) currentUrl.openConnection();
+            connection.setInstanceFollowRedirects(false);
+            connection.setConnectTimeout(15000);
+            connection.setReadTimeout(30000);
+            connection.setRequestProperty("Accept", "audio/*, application/octet-stream");
+            int responseCode = connection.getResponseCode();
+            if (responseCode >= 300 && responseCode < 400) {
+                String location = connection.getHeaderField("Location");
+                connection.disconnect();
+                if (location == null || redirect == 5) throw new IOException("The audio source redirected too many times.");
+                currentUrl = new URL(currentUrl, location);
+                continue;
+            }
+            return connection;
+        }
+        throw new IOException("The audio source redirected too many times.");
+    }
+
+    private void verifyCommonsAudioLicense(String source, String sourceUrl, String requestedLicense) throws Exception {
+        String pageTitle = Uri.parse(sourceUrl).getLastPathSegment();
+        if (pageTitle == null || pageTitle.isEmpty()) throw new IOException("The Commons file page is invalid.");
+        String encodedTitle = URLEncoder.encode(pageTitle, "UTF-8");
+        URL apiUrl = new URL(
+            "https://commons.wikimedia.org/w/api.php?action=query&titles="
+                + encodedTitle
+                + "&prop=imageinfo%7Cinfo&inprop=url&iiprop=url%7Cmime%7Cextmetadata&format=json"
+        );
+        HttpURLConnection connection = (HttpURLConnection) apiUrl.openConnection();
+        connection.setConnectTimeout(15000);
+        connection.setReadTimeout(30000);
+        connection.setRequestProperty("User-Agent", "Jiplash/1.0 (open-license audio library)");
+        try {
+            int responseCode = connection.getResponseCode();
+            if (responseCode < 200 || responseCode >= 300) {
+                throw new IOException("Could not verify the Commons audio license (HTTP " + responseCode + ").");
+            }
+            StringBuilder responseBody = new StringBuilder();
+            try (BufferedReader reader = new BufferedReader(new InputStreamReader(connection.getInputStream(), "UTF-8"))) {
+                String line;
+                while ((line = reader.readLine()) != null) responseBody.append(line);
+            }
+
+            JSONObject response = new JSONObject(responseBody.toString());
+            JSONObject pages = response.getJSONObject("query").getJSONObject("pages");
+            Iterator<String> pageKeys = pages.keys();
+            if (!pageKeys.hasNext()) throw new IOException("The Commons file page could not be found.");
+            String pageKey = pageKeys.next();
+            JSONObject page = pages.getJSONObject(pageKey);
+            if (!sourceUrl.equals(page.optString("fullurl"))) {
+                throw new IOException("The Commons source page could not be verified.");
+            }
+            JSONArray imageInfo = page.getJSONArray("imageinfo");
+            if (imageInfo.length() == 0) throw new IOException("The Commons page has no downloadable audio.");
+            JSONObject image = imageInfo.getJSONObject(0);
+            if (!source.equals(image.optString("url")) || !image.optString("mime").startsWith("audio/")) {
+                throw new IOException("The Commons page does not identify this file as audio.");
+            }
+            String actualLicense = image.getJSONObject("extmetadata")
+                .getJSONObject("LicenseShortName")
+                .optString("value")
+                .trim();
+            if (!isAuthorizedAudioLicense(actualLicense) || !actualLicense.equalsIgnoreCase(requestedLicense.trim())) {
+                throw new IOException("The Commons file is not published under the selected open license.");
+            }
+        } finally {
+            connection.disconnect();
+        }
+    }
+
+    private boolean isCommonsAudioUrl(String value) {
+        if (value == null) return false;
+        try {
+            URL url = new URL(value);
+            return "https".equalsIgnoreCase(url.getProtocol())
+                && "upload.wikimedia.org".equalsIgnoreCase(url.getHost())
+                && (url.getPort() == -1 || url.getPort() == 443)
+                && url.getUserInfo() == null;
+        } catch (Exception invalidUrl) {
+            return false;
+        }
+    }
+
+    private boolean isCommonsFilePage(String value) {
+        if (value == null) return false;
+        Uri uri = Uri.parse(value);
+        return "https".equalsIgnoreCase(uri.getScheme())
+            && "commons.wikimedia.org".equalsIgnoreCase(uri.getHost())
+            && uri.getPath() != null
+            && uri.getPath().startsWith("/wiki/File:");
+    }
+
+    private boolean isAuthorizedAudioLicense(String value) {
+        if (value == null) return false;
+        String normalized = value.trim();
+        return "CC0".equalsIgnoreCase(normalized)
+            || "Public domain".equalsIgnoreCase(normalized)
+            || normalized.matches("(?i)^CC BY(?:-SA)?(?: \\d+(?:\\.\\d+)?)?$");
+    }
+
+    private boolean isSupportedAudioMimeType(String value) {
+        if (value == null) return false;
+        String normalized = value.toLowerCase(Locale.ROOT);
+        return normalized.equals("audio/flac")
+            || normalized.equals("audio/x-flac")
+            || normalized.equals("audio/wav")
+            || normalized.equals("audio/x-wav")
+            || normalized.equals("audio/aiff")
+            || normalized.equals("audio/ogg")
+            || normalized.equals("audio/opus")
+            || normalized.equals("audio/mpeg");
     }
 
     private JSObject readFileMetadata(ContentResolver resolver, Uri uri) {
